@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 import { defineCommand, defineEvent } from './define.js'
 
 const orderPlacedData = z.object({ orderId: z.uuid() })
 
 describe('defineEvent', () => {
+  it('keeps a literal name in the type, and a plain string name as a string', () => {
+    const literal = defineEvent({ name: 'shop.order.placed', version: 1, data: orderPlacedData })
+    const computed: string = ['shop', 'order', 'placed'].join('.')
+    const widened = defineCommand({ name: computed, version: 1, data: orderPlacedData })
+
+    expectTypeOf(literal.name).toEqualTypeOf<'shop.order.placed'>()
+    expectTypeOf(widened.name).toEqualTypeOf<string>()
+  })
+
   it('builds a message definition with kind event', () => {
     const definition = defineEvent({ name: 'shop.order.placed', version: 1, data: orderPlacedData })
     expect(definition.kind).toBe('event')

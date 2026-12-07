@@ -199,10 +199,28 @@ describe('createKyu', () => {
       name: 'invoice-recorder',
       kind: 'event',
       messageName: 'shop.order.placed',
+      messages: [{ kind: 'event', name: 'shop.order.placed' }],
       workflow: {},
     })
     expect(capturedTaskOptions()?.name).toBe('invoice-recorder')
     expect(capturedTaskOptions()?.onEvents).toEqual(['shop.order.placed'])
+  })
+
+  it('subscribe and durable take a list of definitions too', () => {
+    const { client, capturedTaskOptions, capturedDurableOptions } = fakeHatchetClient()
+    const kyu = createKyu({ hatchet: client, source: 'shop-service' })
+    const orderShipped = defineEvent({ name: 'shop.order.shipped', version: 1, data: z.object({ orderId: z.uuid() }) })
+
+    kyu.subscribe([orderPlaced, orderShipped], {
+      name: 'order-recorder',
+      handler: (ctx) => {
+        if (ctx.envelope.name === 'shop.order.shipped') void ctx.envelope.data.orderId
+      },
+    })
+    kyu.durable([orderPlaced, orderShipped], { name: 'order-follow-up', handler: () => undefined })
+
+    expect(capturedTaskOptions()?.onEvents).toEqual(['shop.order.placed', 'shop.order.shipped'])
+    expect(capturedDurableOptions()?.onEvents).toEqual(['shop.order.placed', 'shop.order.shipped'])
   })
 
   it('durable forwards to the underlying function with the bound client', () => {

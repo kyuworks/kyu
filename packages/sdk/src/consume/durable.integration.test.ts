@@ -687,7 +687,10 @@ describe('durable: waiting on more than one message name', () => {
   const finished = new Set<string>()
   let worker: KyuWorker | undefined
 
-  async function push(definition: typeof stageChanged, subject: string): Promise<Envelope<{ subject: string }>> {
+  async function push(
+    definition: typeof stageChanged | typeof taskClosed,
+    subject: string,
+  ): Promise<Envelope<{ subject: string }>> {
     const envelope = await createEnvelope(definition, { subject }, { tenantId: null, source: 'sdk.test' })
     await hatchet.events.push(definition.name, envelope, {
       additionalMetadata: toEnvelopeMetadata(envelope),

@@ -1,4 +1,5 @@
 import { createEnvelope, defineCommand, defineEvent, toEnvelopeMetadata } from '@kyuworks/schemas'
+import type { Envelope, MessageDataShape } from '@kyuworks/schemas'
 import { z } from 'zod'
 import { describe, expect, it, vi } from 'vitest'
 import { EnvelopeRejectedError } from '../errors.js'
@@ -437,8 +438,17 @@ describe('subscribe: name validation', () => {
 // class type in one direction, the same single, unchained `as` cast as
 // `fakeHatchetClient` above.
 function fakeHatchetContext(additionalMetadata: Record<string, string>): Context<JsonObject> {
-  const stub: Pick<Context<JsonObject>, 'additionalMetadata'> = {
+  const noopLog = (): Promise<void> => Promise.resolve()
+  // The rest is what buildHandlerContext reads once the trust edge passes.
+  const stub: Pick<
+    Context<JsonObject>,
+    'additionalMetadata' | 'retryCount' | 'workflowRunId' | 'abortController' | 'logger'
+  > = {
     additionalMetadata: () => additionalMetadata,
+    retryCount: () => 0,
+    workflowRunId: () => 'fake-run-id',
+    abortController: new AbortController(),
+    logger: { info: noopLog, debug: noopLog, warn: noopLog, error: noopLog, util: noopLog },
   }
   return stub as Context<JsonObject>
 }
@@ -511,5 +521,154 @@ describe('subscribe: additionalMetadata checks', () => {
 
     await expect(deliver(asIncoming(envelope), metadata)).rejects.toBeInstanceOf(EnvelopeRejectedError)
     expect(handler).not.toHaveBeenCalled()
+  })
+})
+
+const contactUpdated = defineEvent({
+  name: 'crm.contact.updated',
+  version: 1,
+  data: z.object({ contactId: z.uuid() }),
+})
+
+const unitRenamed = defineEvent({
+  name: 'crm.org_unit.renamed',
+  version: 1,
+  data: z.object({ orgUnitId: z.uuid(), name: z.string() }),
+})
+
+const CONTACT_ID = '2b1f7f3e-9f3a-4e3e-9f3a-2b1f7f3e9f3a'
+const ORG_UNIT_ID = 'a1f7f3e9-9f3a-4e3e-9f3a-2b1f7f3e9f3a'
+
+function subscribeListCapturing() {
+  const { client, capturedOptions } = fakeHatchetClient()
+  const seen: string[] = []
+  const subscription = subscribe(client, [contactUpdated, unitRenamed], {
+    name: 'keep-sort-keys',
+    handler: (ctx) => {
+      // Compiles only while the envelope narrows on its name.
+      switch (ctx.envelope.name) {
+        case 'crm.contact.updated':
+          seen.push(`${ctx.envelope.name}:${ctx.envelope.data.contactId}`)
+          break
+        case 'crm.org_unit.renamed':
+          seen.push(`${ctx.envelope.name}:${ctx.envelope.data.orgUnitId}:${ctx.envelope.data.name}`)
+          break
+      }
+    },
+  })
+  const options = capturedOptions()
+  const fn = options?.fn
+  if (fn === undefined) throw new Error('subscribe did not capture a task fn')
+  const deliver = async (envelope: Envelope<MessageDataShape>): Promise<void> => {
+    await fn(asIncoming(envelope), fakeHatchetContext(toEnvelopeMetadata(envelope)))
+  }
+  return { subscription, options, seen, deliver, fn }
+}
+
+describe('subscribe: several message definitions', () => {
+  it('registers one workflow triggered by every definition name', () => {
+    const { options, subscription } = subscribeListCapturing()
+
+    expect(options?.name).toBe('keep-sort-keys')
+    expect(options?.onEvents).toEqual(['crm.contact.updated', 'crm.org_unit.renamed'])
+    expect(subscription.messages).toEqual([
+      { kind: 'event', name: 'crm.contact.updated' },
+      { kind: 'event', name: 'crm.org_unit.renamed' },
+    ])
+  })
+
+  it('decodes each envelope against the definition it names and hands the handler that one envelope', async () => {
+    const { seen, deliver } = subscribeListCapturing()
+    const contact = await createEnvelope(contactUpdated, { contactId: CONTACT_ID }, { tenantId: null, source: 'crm' })
+    const unit = await createEnvelope(
+      unitRenamed,
+      { orgUnitId: ORG_UNIT_ID, name: 'North' },
+      { tenantId: ORG_UNIT_ID, source: 'crm' },
+    )
+
+    await deliver(contact)
+    await deliver(unit)
+
+    expect(seen).toEqual([`crm.contact.updated:${CONTACT_ID}`, `crm.org_unit.renamed:${ORG_UNIT_ID}:North`])
+  })
+
+  it('rejects an envelope that matches none of the definitions, without calling the handler', async () => {
+    const { seen, fn } = subscribeListCapturing()
+    const envelope = await createEnvelope(orderPlaced, { orderId: CONTACT_ID }, { tenantId: null, source: 'shop.api' })
+
+    await expect(
+      Promise.resolve(fn(asIncoming(envelope), fakeHatchetContext(toEnvelopeMetadata(envelope)))),
+    ).rejects.toThrow(
+      /expected event crm\.contact\.updated v1 or event crm\.org_unit\.renamed v1, got event shop\.order\.placed v1/,
+    )
+    expect(seen).toEqual([])
+  })
+
+  it("validates data with the matching definition's schema, not another one in the list", async () => {
+    const { seen, fn } = subscribeListCapturing()
+    const contact = await createEnvelope(contactUpdated, { contactId: CONTACT_ID }, { tenantId: null, source: 'crm' })
+    // Valid contact data under the org unit's name: only the org unit schema may judge it.
+    const misnamed = { ...contact, name: 'crm.org_unit.renamed' }
+
+    await expect(
+      Promise.resolve(fn(asIncoming(misnamed), fakeHatchetContext(toEnvelopeMetadata(misnamed)))),
+    ).rejects.toBeInstanceOf(EnvelopeRejectedError)
+    expect(seen).toEqual([])
+  })
+
+  it('lists a name once when two versions of it share the subscription, and decodes each version', async () => {
+    const { client, capturedOptions } = fakeHatchetClient()
+    const versions: number[] = []
+    subscribe(client, [orderPlaced, orderPlacedV2], {
+      name: 'order-versions',
+      handler: (ctx) => {
+        versions.push(ctx.envelope.version)
+      },
+    })
+    const fn = capturedOptions()?.fn
+    if (fn === undefined) throw new Error('subscribe did not capture a task fn')
+    const v1 = await createEnvelope(orderPlaced, { orderId: CONTACT_ID }, { tenantId: null, source: 'shop.api' })
+    const v2 = await createEnvelope(orderPlacedV2, { orderId: CONTACT_ID }, { tenantId: null, source: 'shop.api' })
+
+    await fn(asIncoming(v1), fakeHatchetContext(toEnvelopeMetadata(v1)))
+    await fn(asIncoming(v2), fakeHatchetContext(toEnvelopeMetadata(v2)))
+
+    expect(capturedOptions()?.onEvents).toEqual(['shop.order.placed'])
+    expect(versions).toEqual([1, 2])
+  })
+
+  it('refuses an empty list and the same name and version twice, before the engine', () => {
+    const { client, capturedOptions } = fakeHatchetClient()
+    // A list built at run time can be empty whatever its type says.
+    const noDefinitions: (typeof orderPlaced)[] = []
+
+    expect(() =>
+      subscribe(client, noDefinitions as [typeof orderPlaced], { name: 'empty', handler: () => undefined }),
+    ).toThrow(/at least one message definition/)
+    expect(() => subscribe(client, [orderPlaced, orderPlaced], { name: 'twice', handler: () => undefined })).toThrow(
+      /shop\.order\.placed v1 twice/,
+    )
+    expect(capturedOptions()).toBeUndefined()
+  })
+
+  it('applies the shared task options to the one workflow as it does for one definition', () => {
+    const { client, capturedOptions } = fakeHatchetClient()
+
+    subscribe(client, [contactUpdated, unitRenamed], {
+      name: 'keep-sort-keys',
+      handler: () => undefined,
+      // A key every message in the list carries; a `data` field only one definition has fails the others' runs.
+      concurrency: { key: 'input.tenantId' },
+      retries: 4,
+      executionTimeout: '30s',
+    })
+
+    expect(capturedOptions()?.concurrency).toEqual({
+      expression: 'input.tenantId',
+      maxRuns: 1,
+      limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
+    })
+    expect(capturedOptions()?.retries).toBe(4)
+    expect(capturedOptions()?.executionTimeout).toBe('30s')
   })
 })

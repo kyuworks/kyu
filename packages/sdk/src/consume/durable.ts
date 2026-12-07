@@ -18,8 +18,13 @@ import type {
 } from '../hatchet.js'
 import { readWaitDuration } from './engineDuration.js'
 import type { EngineDuration } from './engineDuration.js'
-import { decodeAndCheckMetadata, decodeIncomingEnvelope } from './subscribe.js'
-import type { Subscription } from './subscribe.js'
+import {
+  decodeAndCheckMetadata,
+  decodeIncomingEnvelopeFromList,
+  describeSubscription,
+  toDefinitionList,
+} from './subscribe.js'
+import type { MessageDefinitionList, MessageEnvelope, Subscription } from './subscribe.js'
 import { buildHandlerContext } from './handlerContext.js'
 import type { HandlerContext } from './handlerContext.js'
 import { buildMessageCondition, buildWaitWindow, decodeMatchedEnvelope } from './waitMatch.js'
@@ -54,7 +59,10 @@ export type WaitForResult<S extends MessageSchema> =
   | { kind: 'message'; envelope: Envelope<MessageData<MessageDefinition<S>>> }
   | { kind: 'timeout' }
 
-export interface DurableHandlerContext<TData extends MessageDataShape> extends HandlerContext<TData> {
+export interface DurableHandlerContext<
+  TData extends MessageDataShape,
+  TEnvelope extends Envelope<MessageDataShape> = Envelope<TData>,
+> extends HandlerContext<TData, TEnvelope> {
   sleepFor(duration: EngineDuration): Promise<void>
   waitFor<S extends MessageSchema>(definition: MessageDefinition<S>, options: WaitForOptions): Promise<WaitForResult<S>>
   /** Waits for a reply from every child in `where.envelopeIds` at once; one outcome per child, in that order. */
@@ -68,11 +76,20 @@ export interface DurableHandlerContext<TData extends MessageDataShape> extends H
   now(): Promise<Date>
 }
 
-export interface DurableOptions<TData extends MessageDataShape> extends SharedTaskOptions {
+export interface DurableOptions<
+  TData extends MessageDataShape,
+  TEnvelope extends Envelope<MessageDataShape> = Envelope<TData>,
+> extends SharedTaskOptions {
   /** Lowercase letters, digits, `-` or `_`, starting with a letter: the engine lowercases the registered name, and this rule stays narrower than that on purpose. */
   name: string
-  handler: (ctx: DurableHandlerContext<TData>) => Promise<void> | void
+  handler: (ctx: DurableHandlerContext<TData, TEnvelope>) => Promise<void> | void
 }
+
+/** The options of a durable subscription to several definitions, as `SubscribeListOptions` is for `subscribe()`. */
+export type DurableListOptions<D extends MessageDefinitionList> = DurableOptions<
+  MessageData<D[number]>,
+  MessageEnvelope<D[number]>
+>
 
 interface WaitForConditions {
   userEvent: UserEventCondition
@@ -182,15 +199,15 @@ function buildDurableHandlerContext<TData extends MessageDataShape>(
   }
 }
 
-async function runDurableHandler<S extends MessageSchema>(
-  definition: MessageDefinition<S>,
-  handler: DurableOptions<MessageData<MessageDefinition<S>>>['handler'],
+async function runDurableHandler(
+  definitions: MessageDefinitionList,
+  handler: DurableOptions<MessageDataShape>['handler'],
   input: JsonObject,
   hatchetContext: DurableContext<JsonObject>,
   isStopping: () => boolean,
   runs: RunsReader,
 ): Promise<void> {
-  const envelope = await decodeIncomingEnvelope(definition, input)
+  const envelope = await decodeIncomingEnvelopeFromList(definitions, input)
   const metadata = decodeAndCheckMetadata(hatchetContext, envelope)
   await handler(buildDurableHandlerContext(envelope, metadata, hatchetContext, isStopping, runs))
 }
@@ -255,20 +272,44 @@ async function runDurableHandler<S extends MessageSchema>(
  * cancellation: the engine SDK aborts the same controller, with the same
  * generic `AbortError`, when it evicts a run to move it to another worker,
  * and an evicted run is not a cancelled one.
+ *
+ * A list of definitions works as it does for `subscribe()`: one workflow, one envelope per run, narrowed on
+ * `ctx.envelope.name`.
  */
 export function durable<S extends MessageSchema>(
   hatchet: HatchetClient,
   definition: MessageDefinition<S>,
   options: DurableOptions<MessageData<MessageDefinition<S>>>,
+): Subscription
+export function durable<const D extends MessageDefinitionList>(
+  hatchet: HatchetClient,
+  definitions: D,
+  options: DurableListOptions<D>,
+): Subscription
+export function durable(
+  hatchet: HatchetClient,
+  target: MessageDefinition | MessageDefinitionList,
+  options: DurableOptions<MessageDataShape>,
+): Subscription {
+  return durableForDefinitions(hatchet, target, options)
+}
+
+/** `durable()` without its overloads, for `createKyu`'s bound method. */
+export function durableForDefinitions(
+  hatchet: HatchetClient,
+  target: MessageDefinition | MessageDefinitionList,
+  options: DurableOptions<MessageDataShape>,
 ): Subscription {
   assertSubscriptionName(options.name)
+  const definitions = toDefinitionList(target)
+  const { onEvents, subscription } = describeSubscription(options.name, definitions)
 
   let stopping = false
   const taskOptions: CreateDurableTaskWorkflowOpts<JsonObject, void> = {
     name: options.name,
-    onEvents: [definition.name],
+    onEvents,
     fn: (input: JsonObject, ctx: DurableContext<JsonObject>) =>
-      runDurableHandler(definition, options.handler, input, ctx, () => stopping, hatchet),
+      runDurableHandler(definitions, options.handler, input, ctx, () => stopping, hatchet),
   }
 
   applySharedTaskOptions(taskOptions, options, hatchet)
@@ -283,9 +324,7 @@ export function durable<S extends MessageSchema>(
   const workflow = hatchet.durableTask<JsonObject, void>(taskOptions)
 
   return {
-    name: options.name,
-    kind: definition.kind,
-    messageName: definition.name,
+    ...subscription,
     workflow,
     stopDurableWaits: () => {
       stopping = true

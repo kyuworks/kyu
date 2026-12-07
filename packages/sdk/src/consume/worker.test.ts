@@ -54,7 +54,13 @@ function stubSubscription(
   // stub keeps this unit test free of the engine. onStopDurableWaits, when
   // given, records a call to stopDurableWaits() for the stop() ordering test.
   // exactOptionalPropertyTypes forbids setting it to `undefined` explicitly.
-  const base: Subscription = { name, kind, messageName, workflow: {} as Subscription['workflow'] }
+  const base: Subscription = {
+    name,
+    kind,
+    messageName,
+    messages: [{ kind, name: messageName }],
+    workflow: {} as Subscription['workflow'],
+  }
   return onStopDurableWaits === undefined ? base : { ...base, stopDurableWaits: onStopDurableWaits }
 }
 
@@ -75,6 +81,19 @@ describe('assertSingleCommandSubscriber', () => {
     ]
 
     expect(() => assertSingleCommandSubscriber(subscriptions)).not.toThrow()
+  })
+
+  it('refuses a command taken by another subscription inside a list subscription', () => {
+    const grouped: Subscription = {
+      ...stubSubscription('keep-sort-keys', 'event', 'shop.order.placed'),
+      messages: [
+        { kind: 'event', name: 'shop.order.placed' },
+        { kind: 'command', name: 'shop.invoice.send' },
+      ],
+    }
+    const subscriptions = [stubSubscription('send-invoice', 'command', 'shop.invoice.send'), grouped]
+
+    expect(() => assertSingleCommandSubscriber(subscriptions)).toThrow(CommandHasTwoSubscribersError)
   })
 
   it('allows a single command subscriber', () => {

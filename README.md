@@ -51,6 +51,22 @@ A subscription's `name` must be lowercase letters, digits, `-` or `_`, starting 
 `subscribe()` and `durable()` refuse anything else, because the engine lowercases the name when it
 registers the workflow and `runs.forEnvelope()` would then report a name the caller never chose.
 
+One subscription can listen to several messages: `kyu.subscribe([contactUpdated, orgUnitRenamed], { name, handler })`.
+It is still one engine workflow, so a project with many related handlers registers fewer workflows. Every name in
+the list triggers it, and each run is still one envelope: it is decoded against the definition whose name, version and
+kind it carries, and one that matches none is rejected without retry, as for a single definition. Retries, timeouts,
+concurrency keys, rate limits and `onceById()` apply to each run on its own, so a failure retries and dead-letters
+only that envelope, and its run's metadata names its message. A concurrency or rate-limit key is evaluated on every
+message in the list, so it must read a field they all carry, such as `input.tenantId` or `input.correlationId`: a key
+on a `data` field only one definition has fails the other definitions' runs at the engine. The handler's `ctx.envelope`
+is a union narrowed on `name`: `if (ctx.envelope.name === 'crm.contact.updated')` gives that definition's `data`. That
+needs the literal name `defineEvent` and `defineCommand` now keep in the definition's type. A definition built from a
+plain `string` name, or annotated as `MessageDefinition<S>`, still works, but its name is `string`, so no member of the
+list narrows. A list may hold two versions of one name; `version` is a plain number in the type, so the handler tells
+them apart by checking `data` at run time. The same name and version twice, or an empty list, is a `KyuError`.
+`durable()` takes a list the same way. `Subscription.messages` lists every message; `kind` and `messageName` are the
+first definition's.
+
 A subscription's `concurrency` key groups runs; `maxRuns` caps each group and `strategy` says what happens when a group is full. `'fifo'` and `'round-robin'` are the same engine strategy — runs queue in publish order inside a group, and groups take turns — so the name only records which one you are buying: `'fifo'` for a per-entity key such as `input.data.orderId`, `'round-robin'` for a key that groups a whole business tenant. `concurrency: { key: TENANT_CONCURRENCY_KEY, maxRuns: 1, strategy: 'round-robin' }` gives every business tenant one run at a time on that subscription. A tenant publishing five thousand messages cannot push a tenant publishing five to the back of the queue. `TENANT_CONCURRENCY_KEY` is `'input.tenantId'`, the tenant id on the envelope the relay pushes. This key requires every message on the subscription to carry a tenant id: an envelope with `tenantId: null` fails its run at the engine (`failed to parse step expression (input.tenantId)`), and a replay fails the same way, so use a different key or a constant for subscriptions that carry tenant-less messages. `'cancel_in_progress'` and `'cancel_newest'` still coalesce instead of queueing.
 
 Run the relay on a small dedicated `pg.Pool` (the shop uses `max: 1`), not the application's pool and not a bare `pg.Client` (`kyu.startRelay({ db: pool, workerId })`). The relay never opens a transaction — a claim is held by the row's `claimed_by` stamp, not by the connection — so a pool is safe, and pg replaces a dropped connection on the next tick. `publish()` and `onceById()` still refuse a pool: their statements must land in the caller's transaction. Attach `pool.on('error', …)`, or a connection dropped while idle takes the process down. The relay, `publish()`, `onceById()` and tenant pause are tested through a transaction-mode PgBouncer ([`pooler.integration.test.ts`](packages/sdk/src/db/pooler.integration.test.ts)).

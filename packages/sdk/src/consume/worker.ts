@@ -47,12 +47,13 @@ export interface CreateWorkerOptions {
 export function assertSingleCommandSubscriber(subscriptions: readonly Subscription[]): void {
   const firstSubscriberByCommand = new Map<string, string>()
   for (const subscription of subscriptions) {
-    if (subscription.kind !== 'command') continue
-    const firstName = firstSubscriberByCommand.get(subscription.messageName)
-    if (firstName !== undefined) {
-      throw new CommandHasTwoSubscribersError(subscription.messageName, firstName, subscription.name)
+    // Two versions of one command in one subscription are one subscriber.
+    const commandNames = new Set(subscription.messages.filter((m) => m.kind === 'command').map((m) => m.name))
+    for (const commandName of commandNames) {
+      const firstName = firstSubscriberByCommand.get(commandName)
+      if (firstName !== undefined) throw new CommandHasTwoSubscribersError(commandName, firstName, subscription.name)
+      firstSubscriberByCommand.set(commandName, subscription.name)
     }
-    firstSubscriberByCommand.set(subscription.messageName, subscription.name)
   }
 }
 

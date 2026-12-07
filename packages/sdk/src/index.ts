@@ -91,7 +91,14 @@ export type { ConcurrencyOption } from './consume/concurrency.js'
 export type { HandlerContext, HandlerLogger } from './consume/handlerContext.js'
 
 export { subscribe } from './consume/subscribe.js'
-export type { SubscribeOptions, Subscription } from './consume/subscribe.js'
+export type {
+  MessageDefinitionList,
+  MessageEnvelope,
+  SubscribeListOptions,
+  SubscribeOptions,
+  SubscribedMessage,
+  Subscription,
+} from './consume/subscribe.js'
 export type {
   RateLimitOption,
   RateLimitWindow,
@@ -100,7 +107,13 @@ export type {
 } from './consume/taskOptions.js'
 
 export { durable } from './consume/durable.js'
-export type { DurableHandlerContext, DurableOptions, WaitForOptions, WaitForResult } from './consume/durable.js'
+export type {
+  DurableHandlerContext,
+  DurableListOptions,
+  DurableOptions,
+  WaitForOptions,
+  WaitForResult,
+} from './consume/durable.js'
 
 // MAX_FAN_OUT_CHILDREN/buildChildConditions/waitForChildMessages stay
 // unexported: like readRunOutcomes, their parameter types name engine values

@@ -10,8 +10,9 @@ export type { JsonObject, JsonPrimitive, JsonValue, MessageDataShape } from './j
 // only Output is a Kyu-chosen constraint here.
 export type MessageSchema = StandardSchemaV1<unknown, MessageDataShape>
 
-export interface MessageDefinition<S extends MessageSchema = MessageSchema> {
-  readonly name: MessageName
+// `N` keeps a literal name, so a subscription to several definitions can narrow its envelope on `name`.
+export interface MessageDefinition<S extends MessageSchema = MessageSchema, N extends MessageName = MessageName> {
+  readonly name: N
   readonly version: number
   readonly kind: MessageKind
   readonly data: S
@@ -25,13 +26,16 @@ export type MessageInput<TDefinition> =
 export type MessageData<TDefinition> =
   TDefinition extends MessageDefinition<infer S> ? StandardSchemaV1.InferOutput<S> : never
 
-interface DefineMessageSpec<S extends MessageSchema> {
-  name: MessageName
+interface DefineMessageSpec<S extends MessageSchema, N extends MessageName> {
+  name: N
   version: number
   data: S
 }
 
-function defineMessage<S extends MessageSchema>(spec: DefineMessageSpec<S>, kind: MessageKind): MessageDefinition<S> {
+function defineMessage<S extends MessageSchema, N extends MessageName>(
+  spec: DefineMessageSpec<S, N>,
+  kind: MessageKind,
+): MessageDefinition<S, N> {
   if (!messageNameSchema.safeParse(spec.name).success) {
     throw new MessageDefinitionError(
       `invalid message name "${spec.name}": message name must be exactly project.aggregate.verb in lower case`,
@@ -45,10 +49,14 @@ function defineMessage<S extends MessageSchema>(spec: DefineMessageSpec<S>, kind
   return { name: spec.name, version: spec.version, kind, data: spec.data }
 }
 
-export function defineEvent<S extends MessageSchema>(spec: DefineMessageSpec<S>): MessageDefinition<S> {
+export function defineEvent<S extends MessageSchema, const N extends MessageName = MessageName>(
+  spec: DefineMessageSpec<S, N>,
+): MessageDefinition<S, N> {
   return defineMessage(spec, 'event')
 }
 
-export function defineCommand<S extends MessageSchema>(spec: DefineMessageSpec<S>): MessageDefinition<S> {
+export function defineCommand<S extends MessageSchema, const N extends MessageName = MessageName>(
+  spec: DefineMessageSpec<S, N>,
+): MessageDefinition<S, N> {
   return defineMessage(spec, 'command')
 }
