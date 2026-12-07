@@ -1,7 +1,7 @@
-import type { MessageData, MessageDefinition, MessageSchema } from '@kyuworks/schemas'
+import type { MessageData, MessageDataShape, MessageDefinition, MessageSchema } from '@kyuworks/schemas'
 import { cancelRunsFor } from './consume/cancelRuns.js'
-import { durable } from './consume/durable.js'
-import type { DurableOptions } from './consume/durable.js'
+import { durableForDefinitions } from './consume/durable.js'
+import type { DurableListOptions, DurableOptions } from './consume/durable.js'
 import {
   cancelUnsettledRunsForTenant,
   cancelUnsettledRunsInNamespace,
@@ -11,8 +11,13 @@ import {
 import { readRunOutcomes } from './consume/runOutcomes.js'
 import type { KyuRuns } from './consume/runOutcomes.js'
 import { readRunProgressForCorrelation } from './consume/runProgress.js'
-import { subscribe } from './consume/subscribe.js'
-import type { SubscribeOptions, Subscription } from './consume/subscribe.js'
+import { subscribeToDefinitions } from './consume/subscribe.js'
+import type {
+  MessageDefinitionList,
+  SubscribeListOptions,
+  SubscribeOptions,
+  Subscription,
+} from './consume/subscribe.js'
 import { createWorker } from './consume/worker.js'
 import type { CreateWorkerOptions, KyuWorker } from './consume/worker.js'
 import type { HatchetClient } from './hatchet.js'
@@ -46,10 +51,12 @@ export interface Kyu {
     definition: MessageDefinition<S>,
     options: SubscribeOptions<MessageData<MessageDefinition<S>>>,
   ): Subscription
+  subscribe<const D extends MessageDefinitionList>(definitions: D, options: SubscribeListOptions<D>): Subscription
   durable<S extends MessageSchema>(
     definition: MessageDefinition<S>,
     options: DurableOptions<MessageData<MessageDefinition<S>>>,
   ): Subscription
+  durable<const D extends MessageDefinitionList>(definitions: D, options: DurableListOptions<D>): Subscription
   runs: KyuRuns
   /** Holds one business tenant's new messages in the outbox until resumed; see README "Tenant pause". */
   tenants: KyuTenants
@@ -67,8 +74,12 @@ export function createKyu(options: CreateKyuOptions): Kyu {
   return {
     publish: (tx, definition, data, publishOptions) => publisher.publish(tx, definition, data, publishOptions),
     onceById,
-    subscribe: (definition, subscribeOptions) => subscribe(hatchet, definition, subscribeOptions),
-    durable: (definition, durableOptions) => durable(hatchet, definition, durableOptions),
+    subscribe: (
+      target: MessageDefinition | MessageDefinitionList,
+      subscribeOptions: SubscribeOptions<MessageDataShape>,
+    ) => subscribeToDefinitions(hatchet, target, subscribeOptions),
+    durable: (target: MessageDefinition | MessageDefinitionList, durableOptions: DurableOptions<MessageDataShape>) =>
+      durableForDefinitions(hatchet, target, durableOptions),
     runs: {
       forEnvelope: (envelopeId, runOptions) => readRunOutcomes(hatchet, envelopeId, runOptions),
       forCorrelation: (correlationId, runOptions) => readRunProgressForCorrelation(hatchet, correlationId, runOptions),

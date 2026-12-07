@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createEnvelope, defineCommand, defineEvent, toEnvelopeMetadata } from '@kyuworks/schemas'
-import type { Envelope, EnvelopeMetadataFields } from '@kyuworks/schemas'
+import type { Envelope, EnvelopeMetadataFields, MessageDataShape } from '@kyuworks/schemas'
 import { z } from 'zod'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eventScope } from '../eventScope.js'
@@ -481,4 +481,70 @@ describe('subscribe: command', () => {
     expect(match?.kind).toBe('command')
     expect(match?.data).toEqual({ seq: 1 })
   }, 90_000)
+})
+
+describe('subscribe: several message definitions', () => {
+  const recorded = defineEvent({
+    name: 'kyu.subscribe.grouped_recorded',
+    version: 1,
+    data: z.object({ seq: z.number() }),
+  })
+  const refused = defineEvent({
+    name: 'kyu.subscribe.grouped_refused',
+    version: 1,
+    data: z.object({ reason: z.string() }),
+  })
+
+  const calls: Array<{ name: string; envelopeId: string }> = []
+  let worker: KyuWorker | undefined
+  let subscription: Subscription
+
+  beforeAll(async () => {
+    subscription = subscribe(hatchet, [recorded, refused], {
+      name: 'grouped-recorder',
+      retries: 2,
+      handler: (ctx) => {
+        calls.push({ name: ctx.envelope.name, envelopeId: ctx.envelope.id })
+        if (ctx.envelope.name === 'kyu.subscribe.grouped_refused') throw new NonRetryableError(ctx.envelope.data.reason)
+      },
+    })
+    worker = await createWorker(hatchet, 'kyu-subscribe-grouped', { subscriptions: [subscription] })
+    void worker.start()
+    await worker.waitUntilReady()
+  }, 60_000)
+
+  afterAll(async () => {
+    await worker?.stop()
+  })
+
+  it('runs each event as its own run of the one workflow; a failure fails only that event, under its own name', async () => {
+    const ok = await createEnvelope(recorded, { seq: 1 }, { tenantId: null, source: 'sdk.test' })
+    const bad = await createEnvelope(refused, { reason: 'refused on purpose' }, { tenantId: null, source: 'sdk.test' })
+    const envelopes: Envelope<MessageDataShape>[] = [ok, bad]
+    for (const envelope of envelopes) {
+      await hatchet.events.push(envelope.name, envelope, {
+        additionalMetadata: toEnvelopeMetadata(envelope),
+        scope: eventScope(envelope),
+      })
+    }
+
+    expect(await waitForTerminalStatus(ok.id, 30_000)).toBe('COMPLETED')
+    const failed = await waitForFailedRun({ additionalMetadata: { envelopeId: bad.id } }, 30_000)
+    expect(failed?.retryCount).toBe(0)
+    const failedRuns = await hatchet.runs.list({
+      workflowNames: [namespacedWorkflowName(subscription.name)],
+      additionalMetadata: { envelopeId: bad.id },
+      onlyTasks: true,
+    })
+    expect(failedRuns.rows).toHaveLength(1)
+    expect(failedRuns.rows[0]?.additionalMetadata).toMatchObject({ kyu_name: refused.name })
+    // One handler call per envelope: the failure did not redeliver either event.
+    expect(calls).toHaveLength(2)
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        { name: recorded.name, envelopeId: ok.id },
+        { name: refused.name, envelopeId: bad.id },
+      ]),
+    )
+  }, 60_000)
 })

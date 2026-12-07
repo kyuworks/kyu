@@ -8,8 +8,12 @@ export interface HandlerLogger {
   debug(message: string): void
 }
 
-export interface HandlerContext<TData extends MessageDataShape> {
-  envelope: Envelope<TData>
+/** `TEnvelope` is set by a subscription to several definitions: one envelope type per definition, narrowed on `name`. */
+export interface HandlerContext<
+  TData extends MessageDataShape,
+  TEnvelope extends Envelope<MessageDataShape> = Envelope<TData>,
+> {
+  envelope: TEnvelope
   /** Decoded from the engine's `additionalMetadata`; `runHandler` has already checked its `envelopeId` and `tenantId` agree with `envelope`. */
   metadata: EnvelopeMetadataFields
   /** Application-level retries only; an engine reassignment of a durable run re-enters the handler with this unchanged. */

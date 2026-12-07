@@ -63,5 +63,11 @@ export function createScheduleRunner(hatchet: HatchetClient, options: CreateSche
 
   const workflow = hatchet.task<JsonObject, void>(taskOptions)
 
-  return { name: SCHEDULE_WORKFLOW_NAME, kind: 'event', messageName: SCHEDULE_WORKFLOW_NAME, workflow }
+  return {
+    name: SCHEDULE_WORKFLOW_NAME,
+    kind: 'event',
+    messageName: SCHEDULE_WORKFLOW_NAME,
+    messages: [{ kind: 'event', name: SCHEDULE_WORKFLOW_NAME }],
+    workflow,
+  }
 }

@@ -854,3 +854,58 @@ describe('durable: durable handler context', () => {
     expect(nowCalls()).toBe(0)
   })
 })
+
+describe('durable: several message definitions', () => {
+  const orderCancelled = defineEvent({
+    name: 'shop.order.cancelled',
+    version: 1,
+    data: z.object({ orderId: z.string(), reason: z.string() }),
+  })
+
+  it('registers one durable workflow for every name and hands the handler the envelope that arrived', async () => {
+    const { client, capturedOptions } = fakeHatchetClient()
+    const seen: string[] = []
+    const subscription = durable(client, [orderPlaced, orderCancelled], {
+      name: 'order-follow-up',
+      handler: async (ctx) => {
+        await ctx.now()
+        // Compiles only while the envelope narrows on its name.
+        if (ctx.envelope.name === 'shop.order.cancelled') seen.push(`cancelled:${ctx.envelope.data.reason}`)
+        else seen.push(`placed:${ctx.envelope.data.orderId}`)
+      },
+    })
+    const fn = capturedOptions()?.fn
+    if (fn === undefined) throw new Error('durable did not capture a task fn')
+    const placed = await createEnvelope(orderPlaced, { orderId: 'order-1' }, { tenantId: null, source: 'sdk.test' })
+    const cancelled = await createEnvelope(
+      orderCancelled,
+      { orderId: 'order-1', reason: 'stock' },
+      { tenantId: null, source: 'sdk.test' },
+    )
+
+    await Promise.resolve(fn(asIncoming(placed), fakeDurableHatchetContext(toEnvelopeMetadata(placed)).context))
+    await Promise.resolve(fn(asIncoming(cancelled), fakeDurableHatchetContext(toEnvelopeMetadata(cancelled)).context))
+
+    expect(capturedOptions()?.onEvents).toEqual(['shop.order.placed', 'shop.order.cancelled'])
+    expect(capturedOptions()?.executionTimeout).toBe('24h')
+    expect(subscription.messages).toEqual([
+      { kind: 'event', name: 'shop.order.placed' },
+      { kind: 'event', name: 'shop.order.cancelled' },
+    ])
+    expect(seen).toEqual(['placed:order-1', 'cancelled:stock'])
+  })
+
+  it('rejects an envelope that matches none of the definitions', async () => {
+    const { client, capturedOptions } = fakeHatchetClient()
+    const handler = vi.fn()
+    durable(client, [orderPlaced, orderCancelled], { name: 'order-follow-up', handler })
+    const fn = capturedOptions()?.fn
+    if (fn === undefined) throw new Error('durable did not capture a task fn')
+    const shipped = await createEnvelope(orderShipped, { orderId: 'order-1' }, { tenantId: null, source: 'sdk.test' })
+
+    await expect(
+      Promise.resolve(fn(asIncoming(shipped), fakeDurableHatchetContext(toEnvelopeMetadata(shipped)).context)),
+    ).rejects.toBeInstanceOf(EnvelopeRejectedError)
+    expect(handler).not.toHaveBeenCalled()
+  })
+})
