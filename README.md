@@ -56,11 +56,16 @@ It is still one engine workflow, so a project with many related handlers registe
 the list triggers it, and each run is still one envelope: it is decoded against the definition whose name, version and
 kind it carries, and one that matches none is rejected without retry, as for a single definition. Retries, timeouts,
 concurrency keys, rate limits and `onceById()` apply to each run on its own, so a failure retries and dead-letters
-only that envelope, and its run's metadata names its message. The handler's `ctx.envelope` is a union narrowed on
-`name`: `if (ctx.envelope.name === 'crm.contact.updated')` gives that definition's `data`. That needs the literal name
-`defineEvent` and `defineCommand` now keep in the definition's type; a definition built from a plain `string` name
-still works, but does not narrow. A list may hold two versions of one name; the same name and version twice, or an empty
-list, is a `KyuError`. `durable()` takes a list the same way.
+only that envelope, and its run's metadata names its message. A concurrency or rate-limit key is evaluated on every
+message in the list, so it must read a field they all carry, such as `input.tenantId` or `input.correlationId`: a key
+on a `data` field only one definition has fails the other definitions' runs at the engine. The handler's `ctx.envelope`
+is a union narrowed on `name`: `if (ctx.envelope.name === 'crm.contact.updated')` gives that definition's `data`. That
+needs the literal name `defineEvent` and `defineCommand` now keep in the definition's type. A definition built from a
+plain `string` name, or annotated as `MessageDefinition<S>`, still works, but its name is `string`, so no member of the
+list narrows. A list may hold two versions of one name; `version` is a plain number in the type, so the handler tells
+them apart by checking `data` at run time. The same name and version twice, or an empty list, is a `KyuError`.
+`durable()` takes a list the same way. `Subscription.messages` lists every message; `kind` and `messageName` are the
+first definition's.
 
 A subscription's `concurrency` key groups runs; `maxRuns` caps each group and `strategy` says what happens when a group is full. `'fifo'` and `'round-robin'` are the same engine strategy — runs queue in publish order inside a group, and groups take turns — so the name only records which one you are buying: `'fifo'` for a per-entity key such as `input.data.orderId`, `'round-robin'` for a key that groups a whole business tenant. `concurrency: { key: TENANT_CONCURRENCY_KEY, maxRuns: 1, strategy: 'round-robin' }` gives every business tenant one run at a time on that subscription. A tenant publishing five thousand messages cannot push a tenant publishing five to the back of the queue. `TENANT_CONCURRENCY_KEY` is `'input.tenantId'`, the tenant id on the envelope the relay pushes. This key requires every message on the subscription to carry a tenant id: an envelope with `tenantId: null` fails its run at the engine (`failed to parse step expression (input.tenantId)`), and a replay fails the same way, so use a different key or a constant for subscriptions that carry tenant-less messages. `'cancel_in_progress'` and `'cancel_newest'` still coalesce instead of queueing.
 

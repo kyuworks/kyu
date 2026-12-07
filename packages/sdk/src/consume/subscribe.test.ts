@@ -657,13 +657,14 @@ describe('subscribe: several message definitions', () => {
     subscribe(client, [contactUpdated, unitRenamed], {
       name: 'keep-sort-keys',
       handler: () => undefined,
-      concurrency: { key: 'input.data.contactId' },
+      // A key every message in the list carries; a `data` field only one definition has fails the others' runs.
+      concurrency: { key: 'input.tenantId' },
       retries: 4,
       executionTimeout: '30s',
     })
 
     expect(capturedOptions()?.concurrency).toEqual({
-      expression: 'input.data.contactId',
+      expression: 'input.tenantId',
       maxRuns: 1,
       limitStrategy: ConcurrencyLimitStrategy.GROUP_ROUND_ROBIN,
     })
